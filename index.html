@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Falcon Care TV</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+.layer{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .8s}
+.layer.on{opacity:1}
+#msg{position:absolute;top:50%;left:0;width:100%;margin-top:-1.6em;text-align:center;color:#fff;font:400 3vw/1.6 Arial,sans-serif}
+#hint{position:absolute;bottom:5%;left:0;width:100%;text-align:center;color:#fff;font:400 1.8vw/1.5 Arial,sans-serif;text-shadow:0 0 6px #000,0 0 6px #000}
+</style>
+</head>
+<body>
+<img id="a" class="layer" alt=""><img id="b" class="layer" alt="">
+<video id="v" class="layer" muted playsinline preload="auto"></video>
+<div id="msg" dir="auto"></div>
+<div id="hint" dir="rtl">اضغط OK لملء الشاشة</div>
+<script>
+// Written in old-style JavaScript on purpose: TV browsers can be many years old.
+(function () {
+  var POLL_MS = 60000, STALL_MS = 20000, CACHE = 'falcon-media';
+  var photos = [byId('a'), byId('b')], video = byId('v'), msg = byId('msg');
+  var list = [], pos = -1, turn = 0, failures = 0, build = null, photoMs = 8000;
+  var timer, watchdog, lastTime, shown = null;
+
+  function byId(id) { return document.getElementById(id); }
+  function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+  function reveal(el) {
+    if (shown && shown !== el) shown.className = 'layer';
+    el.className = 'layer on';
+    shown = el;
+    failures = 0;
+    msg.textContent = '';
+  }
+
+  function blank(text) {
+    stop();
+    if (shown) shown.className = 'layer';
+    shown = null;
+    msg.textContent = text;
+  }
+
+  function stop() {
+    turn++;
+    clearTimeout(timer);
+    clearInterval(watchdog);
+    video.onplaying = video.onended = video.onerror = null;
+    video.pause();
+  }
+
+  function next() {
+    stop();
+    if (!list.length) return blank('أضف صوراً أو فيديوهات إلى مجلد media');
+    pos = (pos + 1) % list.length;
+    var item = list[pos], mine = turn;
+    if (item.type === 'video') playVideo(item, mine); else showPhoto(item, mine);
+  }
+
+  function failed(mine) {
+    if (mine !== turn) return;
+    failures++;
+    // Whole list failing: wait instead of spinning through it.
+    var wait = failures >= list.length ? 10000 : 300;
+    stop();
+    timer = setTimeout(next, wait);
+  }
+
+  function showPhoto(item, mine) {
+    var el = shown === photos[0] ? photos[1] : photos[0];
+    timer = setTimeout(function () { failed(mine); }, STALL_MS);
+    el.onload = function () {
+      if (mine !== turn) return;
+      clearTimeout(timer);
+      reveal(el);
+      timer = setTimeout(next, photoMs);
+    };
+    el.onerror = function () { failed(mine); };
+    el.src = item.src;
+  }
+
+  function playVideo(item, mine) {
+    var idle = 0;
+    lastTime = -1;
+    video.muted = true;
+    video.onplaying = function () { if (mine === turn) reveal(video); };
+    video.onended = function () { if (mine === turn) next(); };
+    video.onerror = function () { failed(mine); };
+    video.src = item.src;
+    var started = video.play();
+    if (started && started['catch']) started['catch'](function () {});
+    // Skip a video that stops moving, so one bad file can't freeze the screen.
+    watchdog = setInterval(function () {
+      idle = video.currentTime === lastTime ? idle + 1000 : 0;
+      lastTime = video.currentTime;
+      if (idle >= STALL_MS) failed(mine);
+    }, 1000);
+  }
+
+  function apply(data) {
+    if (build && data.build !== build) return location.reload();
+    build = data.build;
+    photoMs = (data.photoSeconds || 8) * 1000;
+    if (same(data.items, list) && pos !== -1) return;
+    var wasEmpty = !list.length;
+    list = data.items;
+    if (pos >= list.length) pos = -1;
+    if (wasEmpty || !list.length) { pos = -1; next(); if (!list.length) pos = 0; }
+    saveOffline();
+  }
+
+  function poll() {
+    var x = new XMLHttpRequest();
+    x.open('GET', 'playlist.json?t=' + Date.now());
+    x.timeout = 20000;
+    x.onload = function () {
+      var data;
+      try { if (x.status === 200) data = JSON.parse(x.responseText); } catch (e) {}
+      if (data) {
+        try { localStorage.setItem('playlist', x.responseText); } catch (e) {}
+        apply(data);
+      } else offline();
+    };
+    x.onerror = x.ontimeout = offline;
+    x.send();
+  }
+
+  function offline() {
+    if (pos !== -1) return;
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem('playlist')); } catch (e) {}
+    if (saved) apply(saved); else msg.textContent = 'لا يوجد اتصال بالإنترنت';
+  }
+
+  // Keep a copy of every file on the TV: saves bandwidth and survives internet cuts.
+  function saveOffline() {
+    if (!window.caches || !navigator.serviceWorker) return;
+    var wanted = list.map(function (i) { return new URL(i.src, location.href).href; });
+    caches.open(CACHE).then(function (c) {
+      return c.keys().then(function (keys) {
+        keys.forEach(function (k) { if (wanted.indexOf(k.url) < 0) c['delete'](k); });
+        return wanted.reduce(function (p, url) {
+          return p.then(function () { return c.match(url); })
+            .then(function (hit) { if (!hit) return c.add(url); })
+            ['catch'](function () {});
+        }, Promise.resolve());
+      });
+    })['catch'](function () {});
+  }
+
+  function fullScreen() {
+    byId('hint').style.display = 'none';
+    var d = document.documentElement;
+    var go = d.requestFullscreen || d.webkitRequestFullscreen;
+    if (go && !document.fullscreenElement && !document.webkitFullscreenElement) {
+      var r = go.call(d);
+      if (r && r['catch']) r['catch'](function () {});
+    }
+    stayAwake();
+  }
+
+  function stayAwake() {
+    if (navigator.wakeLock && !document.hidden) navigator.wakeLock.request('screen')['catch'](function () {});
+  }
+
+  document.addEventListener('click', fullScreen);
+  document.addEventListener('keydown', function (e) { if (e.keyCode === 13) fullScreen(); });
+  document.addEventListener('visibilitychange', stayAwake);
+  setTimeout(function () { byId('hint').style.display = 'none'; }, 15000);
+  if (navigator.serviceWorker) navigator.serviceWorker.register('sw.js')['catch'](function () {});
+  stayAwake();
+  poll();
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>
