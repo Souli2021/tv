@@ -7,7 +7,7 @@ const hash = f => crypto.createHash('sha1').update(fs.readFileSync(f)).digest('h
 function build() {
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(path.join(out, 'media'), { recursive: true });
-  for (const f of ['index.html', 'sw.js']) fs.copyFileSync(path.join(root, f), path.join(out, f));
+  for (const f of ['index.html', 'admin.html', 'sw.js']) fs.copyFileSync(path.join(root, f), path.join(out, f));
 
   const items = [];
   const names = fs.readdirSync(path.join(root, 'media')).filter(n => !n.startsWith('.'));

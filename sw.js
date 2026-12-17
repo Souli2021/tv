@@ -12,7 +12,8 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
   if (url.pathname.indexOf('/media/') >= 0) e.respondWith(media(e.request));
-  else if (e.request.mode === 'navigate') e.respondWith(page(e.request));
+  // Only the TV page is kept for offline use, never the admin page.
+  else if (e.request.mode === 'navigate' && url.pathname.indexOf('admin') < 0) e.respondWith(page(e.request));
 });
 
 function page(req) {

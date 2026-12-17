@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>إدارة شاشات Falcon Care</title>
+<style>
+:root{--ink:#16232e;--muted:#5d6b78;--line:#dfe5ea;--bg:#f4f6f8;--brand:#0f6e8c;--danger:#b42318}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:14px 18px;background:#fff;border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;flex:1}
+.wrap{max-width:760px;margin:0 auto;padding:18px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+button,.btn{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:9px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.danger{color:var(--danger)}
+input[type=password],input[type=number]{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px}
+input[type=password]{width:100%;margin:8px 0 12px;direction:ltr}
+input[type=number]{width:80px;text-align:center}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;justify-content:space-between}
+.muted{color:var(--muted);font-size:14px}
+.err{color:var(--danger)}
+#status{font-size:14px;color:var(--muted)}
+#status.ok{color:#067647}#status.busy{color:#b54708}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+li:first-child{border-top:0}
+.thumb{width:96px;height:54px;flex:none;border-radius:6px;background:#000;object-fit:cover}
+.name{flex:1;min-width:0}
+.name small{display:block;color:var(--muted)}
+.new{color:var(--brand);font-weight:600}
+.tools{display:flex;gap:4px}
+.tools button{padding:6px 10px}
+.empty{color:var(--muted);text-align:center;padding:24px 0}
+#pending{position:sticky;bottom:0;background:#fff;border-top:1px solid var(--line);padding:12px 18px;display:flex;gap:10px;align-items:center;justify-content:center}
+.num{display:inline-block;min-width:1.6em;color:var(--muted)}
+.name bdi{overflow-wrap:anywhere}
+@media (max-width:560px){li{flex-wrap:wrap}.thumb{width:80px;height:45px}.tools{width:100%;justify-content:flex-end}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>شاشات Falcon Care</h1>
+  <span id="status"></span>
+  <button id="logout" hidden>خروج</button>
+</header>
+
+<div class="wrap">
+  <section id="login" class="card" hidden>
+    <strong>أدخل مفتاح الدخول</strong>
+    <input id="key" type="password" autocomplete="off" spellcheck="false">
+    <button id="enter" class="primary">دخول</button>
+    <p id="loginErr" class="err"></p>
+  </section>
+
+  <main id="app" hidden>
+    <div class="card bar">
+      <label class="btn primary">+ إضافة صور أو فيديو
+        <input id="pick" type="file" multiple hidden accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,.m4v">
+      </label>
+      <label>مدة كل صورة <input id="secs" type="number" min="2" max="600"> ثانية</label>
+    </div>
+    <p id="note" class="err"></p>
+    <div class="card">
+      <ul id="items"></ul>
+    </div>
+    <p class="muted">الصور: JPG أو PNG أو WEBP. الفيديو: MP4 بحجم أقل من 50 ميغابايت، ويُعرض بدون صوت.
+      كل الملفات هنا عامة، فلا ترفع صور مرضى أو معلومات خاصة. بعد الحفظ تتحدث الشاشات خلال دقائق.</p>
+  </main>
+</div>
+
+<div id="pending" hidden>
+  <span>عندك تغييرات غير محفوظة</span>
+  <button id="save" class="primary">حفظ ونشر</button>
+  <button id="cancel">إلغاء</button>
+</div>
+
+<script>
+const OWNER = 'Souli2021', REPO = 'falcon-tv', BRANCH = 'main';
+const API = `https://api.github.com/repos/${OWNER}/${REPO}`;
+const PHOTO = ['jpg', 'jpeg', 'png', 'webp', 'gif'], VIDEO = ['mp4', 'webm', 'm4v'];
+const MAX_MB = 50;
+const $ = id => document.getElementById(id);
+
+let token = localStorage.getItem('falconKey') || '';
+let saved = [], draft = [], savedSecs = 8, headSha = '', busy = false, pollTimer;
+
+const ext = name => (name.split('.').pop() || '').toLowerCase();
+const kind = name => PHOTO.includes(ext(name)) ? 'photo' : VIDEO.includes(ext(name)) ? 'video' : null;
+const baseName = name => name.replace(/^\d+-/, '');
+const encPath = p => p.split('/').map(encodeURIComponent).join('/');
+
+async function gh(path, options = {}) {
+  const res = await fetch(API + path, {
+    ...options,
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }
+  });
+  if (!res.ok) {
+    const err = new Error(`GitHub ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+function friendly(e) {
+  if (e.status === 401) return 'المفتاح غير صحيح أو انتهت صلاحيته.';
+  if (e.status === 403 || e.status === 404) return 'المفتاح لا يملك صلاحية على هذه الشاشات.';
+  if (e.status === 409 || e.status === 422) return 'تغيّر المحتوى من مكان آخر. حدّث الصفحة وأعد المحاولة.';
+  if (e instanceof TypeError) return 'تعذّر الاتصال. تأكد من الإنترنت وأعد المحاولة.';
+  return 'حدث خطأ. أعد المحاولة.';
+}
+
+// ---------- login ----------
+async function enter() {
+  token = $('key').value.trim();
+  $('loginErr').textContent = '';
+  if (!token) return;
+  $('enter').disabled = true;
+  try {
+    const repo = await gh('');
+    if (repo.permissions && !repo.permissions.push) throw Object.assign(new Error(), { status: 403 });
+    localStorage.setItem('falconKey', token);
+    $('key').value = '';
+    await load();
+  } catch (e) {
+    token = '';
+    $('loginErr').textContent = friendly(e);
+  } finally {
+    $('enter').disabled = false;
+  }
+}
+
+function logout() {
+  localStorage.removeItem('falconKey');
+  token = '';
+  clearTimeout(pollTimer);
+  show('login');
+}
+
+function show(which) {
+  $('login').hidden = which !== 'login';
+  $('app').hidden = which !== 'app';
+  $('logout').hidden = which !== 'app';
+  if (which === 'login') { $('pending').hidden = true; $('status').textContent = ''; }
+}
+
+// ---------- load ----------
+async function load() {
+  const ref = await gh(`/git/ref/heads/${BRANCH}`);
+  headSha = ref.object.sha;
+  const [media, settings] = await Promise.all([
+    gh(`/contents/media?ref=${headSha}`).catch(e => { if (e.status === 404) return []; throw e; }),
+    gh(`/contents/settings.json?ref=${headSha}`).catch(() => null)
+  ]);
+  saved = media
+    .filter(f => f.type === 'file' && kind(f.name))
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))
+    .map(f => ({ name: f.name, sha: f.sha, url: `https://raw.githubusercontent.com/${OWNER}/${REPO}/${headSha}/media/${encodeURIComponent(f.name)}` }));
+  try { savedSecs = Number(JSON.parse(atob(settings.content)).photoSeconds) || 8; } catch (e) { savedSecs = 8; }
+  reset();
+  show('app');
+  watchPublish();
+}
+
+function reset() {
+  draft.forEach(d => d.file && URL.revokeObjectURL(d.url));
+  draft = saved.map(s => ({ ...s }));
+  $('secs').value = savedSecs;
+  $('note').textContent = '';
+  render();
+}
+
+// ---------- draw ----------
+function render() {
+  const list = $('items');
+  list.textContent = '';
+  if (!draft.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'لا يوجد شيء على الشاشات بعد. اضغط "إضافة صور أو فيديو".';
+    list.appendChild(li);
+  }
+  draft.forEach((d, i) => {
+    const li = document.createElement('li');
+    const thumb = document.createElement(kind(d.name) === 'video' ? 'video' : 'img');
+    thumb.className = 'thumb';
+    thumb.src = d.url;
+    if (thumb.tagName === 'VIDEO') { thumb.muted = true; thumb.preload = 'metadata'; } else thumb.loading = 'lazy';
+
+    const name = document.createElement('div');
+    name.className = 'name';
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = i + 1;
+    const label = document.createElement('bdi');
+    label.textContent = baseName(d.name);
+    name.append(num, label);
+    const sub = document.createElement('small');
+    sub.textContent = kind(d.name) === 'video' ? 'فيديو' : 'صورة';
+    if (d.file) { sub.className = 'new'; sub.textContent += ' · جديد'; }
+    name.appendChild(sub);
+
+    const tools = document.createElement('div');
+    tools.className = 'tools';
+    tools.append(
+      button('▲', 'تقديم', i === 0, () => move(i, -1)),
+      button('▼', 'تأخير', i === draft.length - 1, () => move(i, 1)),
+      button('حذف', 'حذف', false, () => remove(i), 'danger')
+    );
+    li.append(thumb, name, tools);
+    list.appendChild(li);
+  });
+  $('pending').hidden = !changed();
+}
+
+function button(text, label, disabled, onClick, cls) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.disabled = disabled || busy;
+  if (cls) b.className = cls;
+  b.onclick = onClick;
+  return b;
+}
+
+function changed() {
+  if (Number($('secs').value) !== savedSecs) return true;
+  if (draft.length !== saved.length) return true;
+  return draft.some((d, i) => d.file || d.name !== saved[i].name);
+}
+
+// ---------- edit ----------
+function move(i, step) {
+  const [item] = draft.splice(i, 1);
+  draft.splice(i + step, 0, item);
+  render();
+}
+
+function remove(i) {
+  const [item] = draft.splice(i, 1);
+  if (item.file) URL.revokeObjectURL(item.url);
+  render();
+}
+
+function addFiles(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!kind(file.name)) problems.push(`"${file.name}": نوع غير مدعوم. الصور JPG أو PNG، والفيديو MP4.`);
+    else if (file.size > MAX_MB * 1024 * 1024) problems.push(`"${file.name}": الحجم أكبر من ${MAX_MB} ميغابايت.`);
+    else draft.push({ name: file.name, file, url: URL.createObjectURL(file) });
+  }
+  $('note').textContent = problems.join(' ');
+  render();
+}
+
+// ---------- save: one commit for every change ----------
+function cleanName(name) {
+  const dot = name.lastIndexOf('.');
+  const stem = baseName(name.slice(0, dot)).trim().replace(/[\s\\/:*?"<>|#%&{}$!'@+`=]+/g, '-').replace(/^-+|-+$/g, '') || 'file';
+  return `${stem}.${ext(name)}`;
+}
+
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result.slice(r.result.indexOf(',') + 1));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+async function save() {
+  if (busy) return;
+  const secs = Math.round(Number($('secs').value));
+  if (!(secs >= 2 && secs <= 600)) { $('note').textContent = 'مدة الصورة يجب أن تكون بين 2 و 600 ثانية.'; return; }
+  busy = true;
+  render();
+  $('save').disabled = $('cancel').disabled = true;
+  try {
+    // Every file gets its place number in its name: 01-, 02-, ...
+    const width = Math.max(2, String(draft.length).length);
+    const tree = [], finalPaths = new Set();
+    for (let i = 0; i < draft.length; i++) {
+      const d = draft[i];
+      const path = `media/${String(i + 1).padStart(width, '0')}-${cleanName(d.name)}`;
+      finalPaths.add(path);
+      let sha = d.sha;
+      if (d.file) {
+        status(`جاري رفع ${i + 1} من ${draft.length}: ${baseName(d.name)}…`, 'busy');
+        sha = (await gh('/git/blobs', { method: 'POST', body: JSON.stringify({ content: await readBase64(d.file), encoding: 'base64' }) })).sha;
+      }
+      if (d.file || path !== `media/${d.name}`) tree.push({ path, mode: '100644', type: 'blob', sha });
+    }
+    // Old names that no file uses any more are removed.
+    for (const s of saved) {
+      if (!finalPaths.has(`media/${s.name}`)) tree.push({ path: `media/${s.name}`, mode: '100644', type: 'blob', sha: null });
+    }
+    if (secs !== savedSecs) {
+      const blob = await gh('/git/blobs', { method: 'POST', body: JSON.stringify({ content: JSON.stringify({ photoSeconds: secs }, null, 2) + '\n', encoding: 'utf-8' }) });
+      tree.push({ path: 'settings.json', mode: '100644', type: 'blob', sha: blob.sha });
+    }
+    if (tree.length) {
+      status('جاري الحفظ…', 'busy');
+      const head = await gh(`/git/commits/${headSha}`);
+      const newTree = await gh('/git/trees', { method: 'POST', body: JSON.stringify({ base_tree: head.tree.sha, tree }) });
+      const commit = await gh('/git/commits', { method: 'POST', body: JSON.stringify({ message: 'تحديث محتوى الشاشات', tree: newTree.sha, parents: [headSha] }) });
+      await gh(`/git/refs/heads/${BRANCH}`, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha, force: false }) });
+    }
+    busy = false;
+    await load();
+  } catch (e) {
+    busy = false;
+    $('note').textContent = friendly(e);
+    status('', '');
+    render();
+  }
+}
+
+// ---------- publishing status ----------
+function status(text, cls) {
+  $('status').textContent = text;
+  $('status').className = cls || '';
+}
+
+async function watchPublish() {
+  clearTimeout(pollTimer);
+  if (busy) return;
+  try {
+    const runs = await gh('/actions/runs?per_page=1');
+    const run = runs.workflow_runs[0];
+    if (!run) return status('', '');
+    if (run.status !== 'completed') {
+      status('جاري النشر على الشاشات…', 'busy');
+      pollTimer = setTimeout(watchPublish, 10000);
+    } else if (run.conclusion === 'success') status('✓ منشور على الشاشات', 'ok');
+    else status('تعذّر النشر. تواصل مع المسؤول.', 'err');
+  } catch (e) {
+    status('', '');
+  }
+}
+
+// ---------- start ----------
+$('enter').onclick = enter;
+$('key').onkeydown = e => { if (e.key === 'Enter') enter(); };
+$('logout').onclick = logout;
+$('pick').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('secs').oninput = () => { $('pending').hidden = !changed(); };
+$('save').onclick = save;
+$('cancel').onclick = reset;
+window.onbeforeunload = e => { if (!$('app').hidden && changed()) { e.preventDefault(); e.returnValue = ''; } };
+
+if (token) load().catch(e => { $('loginErr').textContent = friendly(e); logout(); });
+else show('login');
+</script>
+</body>
+</html>
